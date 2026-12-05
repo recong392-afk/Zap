@@ -18,14 +18,15 @@ jobs:
           python3 - << 'PY'
           import pathlib
           p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
-          t = p.read_text()
-          if "zapcongo.com" not in t:
-              deep = """<intent-filter android:autoVerify="true">
-                  <action android:name="android.intent.action.VIEW" />
-                  <category android:name="android.intent.category.DEFAULT" />
-                  <category android:name="android.intent.category.BROWSABLE" />
-                  <data android:scheme="https" android:host="zapcongo.com" android:pathPrefix="/r/" />
-              </intent-filter>
+                  if "io.supabase.zap" not in t:
+            deep = """<intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="io.supabase.zap" />
+                <data android:scheme="https" android:host="zapcongo.com" />
+            </intent-filter>
+            """
               """
               t = t.replace("</activity>", deep + "</activity>")
               p.write_text(t)
