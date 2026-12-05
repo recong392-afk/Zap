@@ -67,7 +67,10 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _google() async {
     try {
-      await _auth.signInWithOAuth(OAuthProvider.google);
+      await _auth.signInWithOAuth(
+  OAuthProvider.google,
+  redirectTo: 'io.supabase.zap://login-callback',
+);
     } on AuthException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
