@@ -28,6 +28,7 @@ jobs:
             </intent-filter>
             """
               """
+                          t = t.replace("</activity>", deep + "\n</activity>", 1)
               t = t.replace("</activity>", deep + "</activity>")
               p.write_text(t)
           print("patched")
