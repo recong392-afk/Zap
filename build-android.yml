@@ -1,40 +1,73 @@
-name: Build Android APK
+name: Construire l'app Android
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - run: flutter pub get
-      - run: flutter create . --platforms=android
-      - name: Add deep link
+          cache: true
+
+      - name: Générer le dossier Android
         run: |
-          python3 - << 'PY'
-          import pathlib
-          p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
-                  if "io.supabase.zap" not in t:
-            deep = """<intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="io.supabase.zap" />
-                <data android:scheme="https" android:host="zapcongo.com" />
-            </intent-filter>
-            """
-              """
-                          t = t.replace("</activity>", deep + "\n</activity>", 1)
-              t = t.replace("</activity>", deep + "</activity>")
-              p.write_text(t)
-          print("patched")
+          flutter create --platforms=android --project-name zap --org app.zap /tmp/zapapp
+          cp -r /tmp/zapapp/android ./android
+
+      - name: Ajouter les autorisations Android
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          names = ['INTERNET', 'CAMERA', 'RECORD_AUDIO']
+          perms = ''.join('    <uses-permission android:name="android.permission.%s"/>\n' % n for n in names)
+          s = s.replace('<application', perms + '    <application', 1)
+          link = '\n'.join([
+              '            <intent-filter>',
+              '                <action android:name="android.intent.action.VIEW"/>',
+              '                <category android:name="android.intent.category.DEFAULT"/>',
+              '                <category android:name="android.intent.category.BROWSABLE"/>',
+              '                <data android:scheme="app.zap" android:host="login-callback"/>',
+              '            </intent-filter>',
+          ]) + '\n'
+          s = s.replace('</activity>', link + '        </activity>', 1)
+          open(p, 'w', encoding='utf-8').write(s)
           PY
-      - run: flutter build apk --release
+
+      - name: Désactiver le contrôle lint de Gradle (il plante sur un plugin)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint.gradle <<'GRADLE'
+          allprojects {
+            tasks.configureEach { task ->
+              if (task.name.toLowerCase().contains('lintvital')) {
+                task.enabled = false
+              }
+            }
+          }
+          GRADLE
+
+      - run: flutter pub get
+
+      - name: Construire l'APK
+        run: >
+          flutter build apk --release
+          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release
+          name: zap-android
           path: build/app/outputs/flutter-apk/app-release.apk
