@@ -6,6 +6,8 @@ import 'chats_screen.dart';
 import 'feed_screen.dart';
 import 'profile_screen.dart';
 
+const _shadow = [Shadow(blurRadius: 6, color: Colors.black54)];
+
 /// La barre du bas : accueil, discussions, caméra, appels, profil.
 class Shell extends StatefulWidget {
   const Shell({super.key});
@@ -26,17 +28,22 @@ class _ShellState extends State<Shell> {
       const _Soon(title: 'Appels', hint: 'À construire : LiveKit ou Agora pour les appels audio et vidéo.'),
       const ProfileScreen(),
     ];
+    final onFeed = _index == 0;
     return Scaffold(
+      extendBody: onFeed,
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: NavigationBar(
+        backgroundColor: onFeed ? Colors.transparent : null,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Accueil'),
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: 'Discussions'),
-          NavigationDestination(icon: Icon(Icons.add_circle_outline), label: 'Caméra'),
-          NavigationDestination(icon: Icon(Icons.call_outlined), label: 'Appels'),
-          NavigationDestination(icon: Icon(Icons.person_outline), label: 'Profil'),
+          NavigationDestination(icon: Icon(Icons.home_outlined, shadows: _shadow), label: 'Accueil'),
+          NavigationDestination(icon: Icon(Icons.chat_bubble_outline, shadows: _shadow), label: 'Discussions'),
+          NavigationDestination(icon: Icon(Icons.add_circle_outline, shadows: _shadow), label: 'Caméra'),
+          NavigationDestination(icon: Icon(Icons.call_outlined, shadows: _shadow), label: 'Appels'),
+          NavigationDestination(icon: Icon(Icons.person_outline, shadows: _shadow), label: 'Profil'),
         ],
       ),
     );

@@ -7,8 +7,15 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'comments_sheet.dart';
 import 'profile_screen.dart';
+import 'search_screen.dart';
 
-/// Le fil : vidéos et photos en défilement vertical, aimer, commenter, enregistrer, partager, CD de musique.
+const _cols = 'id, author_id, caption, sound, video_url, media_type, effect, profiles!author_id(name, handle, is_vip)';
+const _textShadow = [Shadow(blurRadius: 6, color: Colors.black54)];
+
+enum _FeedTab { follow, live, discover }
+
+/// Le fil, plein écran : une barre transparente en haut (recherche, Suivi, Live, Découvrir)
+/// et la barre du bas transparente (voir shell.dart).
 class FeedScreen extends StatefulWidget {
   const FeedScreen({super.key});
 
@@ -18,19 +25,94 @@ class FeedScreen extends StatefulWidget {
 
 class _FeedScreenState extends State<FeedScreen> {
   final _db = Supabase.instance.client;
-  late final Future<List<Map<String, dynamic>>> _videos = _load();
+  _FeedTab _tab = _FeedTab.discover;
+  late Future<List<Map<String, dynamic>>> _videos = _load();
 
   Future<List<Map<String, dynamic>>> _load() async {
-    final rows = await _db
-        .from('videos')
-        .select('id, author_id, caption, sound, video_url, media_type, effect, profiles(name, handle, is_vip)')
-        .order('created_at', ascending: false)
-        .limit(30);
+    var query = _db.from('videos').select(_cols);
+    if (_tab == _FeedTab.follow) {
+      final followed = await _db.from('follows').select('followed_id').eq('follower_id', _db.auth.currentUser!.id);
+      final ids = [for (final r in followed) r['followed_id'] as String];
+      if (ids.isEmpty) return [];
+      query = query.inFilter('author_id', ids);
+    }
+    final rows = await query.order('created_at', ascending: false).limit(30);
     return List<Map<String, dynamic>>.from(rows);
+  }
+
+  void _select(_FeedTab tab) {
+    if (tab == _tab) return;
+    setState(() {
+      _tab = tab;
+      _videos = tab == _FeedTab.live ? Future.value([]) : _load();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: ZapColors.night),
+        _content(),
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Rechercher',
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SearchScreen())),
+                  icon: const Icon(Icons.search, color: ZapColors.ice, shadows: _textShadow),
+                ),
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _tabLabel('Suivi', _FeedTab.follow),
+                      const SizedBox(width: 18),
+                      _tabLabel('Live', _FeedTab.live),
+                      const SizedBox(width: 18),
+                      _tabLabel('Découvrir', _FeedTab.discover),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 48),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tabLabel(String label, _FeedTab tab) {
+    final selected = _tab == tab;
+    return GestureDetector(
+      onTap: () => _select(tab),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: selected ? ZapColors.cyan : Colors.transparent, width: 2)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? ZapColors.ice : ZapColors.ice.withAlpha(170),
+            shadows: _textShadow,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _content() {
+    if (_tab == _FeedTab.live) {
+      return const _Message('Les lives arrivent bientôt', 'Ils demandent un service de diffusion en direct.');
+    }
     return FutureBuilder<List<Map<String, dynamic>>>(
       future: _videos,
       builder: (context, snapshot) {
@@ -38,11 +120,16 @@ class _FeedScreenState extends State<FeedScreen> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
-          return const Center(child: Text('Impossible de charger le fil'));
+          return const _Message('Impossible de charger le fil', 'Vérifie ta connexion et réessaie.');
         }
         final videos = snapshot.data ?? [];
         if (videos.isEmpty) {
-          return const Center(child: Text('Aucune publication pour le moment'));
+          return _Message(
+            _tab == _FeedTab.follow ? 'Tu ne suis personne pour le moment' : 'Aucune publication pour le moment',
+            _tab == _FeedTab.follow
+                ? 'Suis des comptes depuis « Découvrir » ou la recherche.'
+                : 'Publie la première photo ou vidéo avec l’onglet Caméra.',
+          );
         }
         return PageView.builder(
           scrollDirection: Axis.vertical,
@@ -50,6 +137,29 @@ class _FeedScreenState extends State<FeedScreen> {
           itemBuilder: (context, i) => _VideoPage(key: ValueKey(videos[i]['id']), video: videos[i]),
         );
       },
+    );
+  }
+}
+
+class _Message extends StatelessWidget {
+  const _Message(this.title, this.hint);
+  final String title;
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 17, color: ZapColors.ice)),
+            const SizedBox(height: 6),
+            Text(hint, textAlign: TextAlign.center, style: const TextStyle(color: ZapColors.muted)),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -206,6 +316,8 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
     final url = widget.video['video_url'] as String?;
     final effect = widget.video['effect'] as String?;
     final player = _player;
+    // Avec la barre du bas transparente, le fil passe derrière : on décale les boutons au-dessus d'elle.
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     Widget background = const ColoredBox(color: ZapColors.blue);
     if (_isPhoto && url != null && url.isNotEmpty) {
@@ -233,7 +345,7 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
         background,
         Positioned(
           right: 12,
-          bottom: _isPhoto ? 24 : 96,
+          bottom: bottomInset + (_isPhoto ? 24 : 84),
           child: Column(
             children: [
               _RailButton(
@@ -257,19 +369,14 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
                 onTap: () => _toggle('saves', _saved),
               ),
               const SizedBox(height: 16),
-              _RailButton(
-                icon: Icons.send_outlined,
-                color: ZapColors.ice,
-                label: 'Partager',
-                onTap: _share,
-              ),
+              _RailButton(icon: Icons.send_outlined, color: ZapColors.ice, label: 'Partager', onTap: _share),
             ],
           ),
         ),
         Positioned(
           left: 16,
           right: 90,
-          bottom: 24,
+          bottom: bottomInset + 12,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -279,21 +386,25 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('@$handle', style: const TextStyle(fontWeight: FontWeight.w600, color: ZapColors.ice)),
+                    Text('@$handle',
+                        style: const TextStyle(fontWeight: FontWeight.w600, color: ZapColors.ice, shadows: _textShadow)),
                     if (isVip) ...[const SizedBox(width: 6), const VipBadge()],
                   ],
                 ),
               ),
-              if (caption.isNotEmpty) Text(caption, style: const TextStyle(color: ZapColors.silver)),
+              if (caption.isNotEmpty)
+                Text(caption, style: const TextStyle(color: ZapColors.ice, shadows: _textShadow)),
               const SizedBox(height: 6),
               if (sound.isNotEmpty && !_isPhoto)
                 Row(
                   children: [
-                    const Icon(Icons.music_note, size: 14, color: ZapColors.cyan),
+                    const Icon(Icons.music_note, size: 14, color: ZapColors.cyan, shadows: _textShadow),
                     const SizedBox(width: 4),
                     Expanded(
-                      child: Text(sound, maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12, color: ZapColors.ice)),
+                      child: Text(sound,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, color: ZapColors.ice, shadows: _textShadow)),
                     ),
                   ],
                 ),
@@ -303,7 +414,7 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
         if (!_isPhoto)
           Positioned(
             right: 12,
-            bottom: 20,
+            bottom: bottomInset + 12,
             child: RotationTransition(turns: _spin, child: const _Disc()),
           ),
       ],
@@ -325,7 +436,7 @@ class _RailButton extends StatelessWidget {
       label: label,
       child: InkResponse(
         onTap: onTap,
-        child: Icon(icon, size: 30, color: color),
+        child: Icon(icon, size: 30, color: color, shadows: _textShadow),
       ),
     );
   }

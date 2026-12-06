@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../effects.dart';
@@ -161,6 +162,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         if (handle.isNotEmpty)
           Text('@$handle', textAlign: TextAlign.center, style: const TextStyle(color: ZapColors.muted)),
+        if (_mine && p['account_code'] != null)
+          Center(
+            child: TextButton.icon(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: p['account_code'] as String));
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Code copié')));
+              },
+              icon: const Icon(Icons.copy, size: 14),
+              label: Text('Mon code : ${p['account_code']}'),
+            ),
+          ),
         const SizedBox(height: 14),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -300,6 +312,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final _name = TextEditingController(text: (widget.profile['name'] as String?) ?? '');
   late final _handle = TextEditingController(text: (widget.profile['handle'] as String?) ?? '');
   late final _bio = TextEditingController(text: (widget.profile['bio'] as String?) ?? '');
+  late final _phone = TextEditingController(text: (widget.profile['phone'] as String?) ?? '');
   bool _busy = false;
   String? _error;
 
@@ -308,6 +321,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     _name.dispose();
     _handle.dispose();
     _bio.dispose();
+    _phone.dispose();
     super.dispose();
   }
 
@@ -322,15 +336,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       setState(() => _error = 'Le pseudo fait 3 à 20 caractères : lettres, chiffres, point ou tiret bas');
       return;
     }
+    final phone = _phone.text.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (phone.isNotEmpty && !RegExp(r'^\+?[0-9]{8,15}$').hasMatch(phone)) {
+      setState(() => _error = 'Le numéro doit avoir 8 à 15 chiffres, avec le + du pays');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await _db.from('profiles').update({'name': name, 'handle': handle, 'bio': _bio.text.trim()}).eq('id', _db.auth.currentUser!.id);
+      await _db.from('profiles').update({'name': name, 'handle': handle, 'bio': _bio.text.trim(), 'phone': phone.isEmpty ? null : phone}).eq('id', _db.auth.currentUser!.id);
       if (mounted) Navigator.of(context).pop(true);
     } on PostgrestException catch (e) {
-      if (mounted) setState(() => _error = e.code == '23505' ? 'Ce pseudo est déjà pris' : 'Enregistrement impossible, réessaie');
+      if (mounted) setState(() => _error = e.code == '23505' ? 'Ce pseudo ou ce numéro est déjà pris' : 'Enregistrement impossible, réessaie');
     } catch (_) {
       if (mounted) setState(() => _error = 'Enregistrement impossible, réessaie');
     } finally {
@@ -348,6 +367,8 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           TextField(controller: _name, decoration: const InputDecoration(hintText: 'Nom')),
           const SizedBox(height: 12),
           TextField(controller: _handle, decoration: const InputDecoration(hintText: 'Pseudo (sans @)')),
+          const SizedBox(height: 12),
+          TextField(controller: _phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(hintText: 'Numéro de téléphone (+243…), pour qu’on te retrouve')),
           const SizedBox(height: 12),
           TextField(controller: _bio, maxLines: 3, decoration: const InputDecoration(hintText: 'Bio')),
           if (_error != null) ...[

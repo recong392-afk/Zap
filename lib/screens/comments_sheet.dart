@@ -45,7 +45,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     try {
       final rows = await _db
           .from('comments')
-          .select('id, body, profiles(name, handle, is_vip)')
+          .select('id, body, profiles!author_id(name, handle, is_vip)')
           .eq('video_id', widget.videoId)
           .order('created_at', ascending: true);
       if (!mounted) return;
