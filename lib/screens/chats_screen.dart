@@ -1,11 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../theme.dart';
 import '../widgets.dart';
+import 'camera_screen.dart';
 import 'find_person_sheet.dart';
+import 'profile_screen.dart';
 
-/// Les discussions : conversations privées et groupes. On ajoute quelqu'un par e-mail, numéro ou code de compte.
+/// Le total de messages non lus, affiché sur l'onglet Discussions.
+final ValueNotifier<int> unreadTotal = ValueNotifier<int>(0);
+
+/// Discussions, comme dans une messagerie classique : titre, appareil photo, recherche, liste, bouton d'écriture.
 class ChatsScreen extends StatefulWidget {
   const ChatsScreen({super.key});
 
@@ -15,10 +22,11 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   final _db = Supabase.instance.client;
-  List<Map<String, dynamic>> _dms = [];
-  List<Map<String, dynamic>> _groups = [];
+  final _search = TextEditingController();
+  List<Map<String, dynamic>> _chats = [];
   bool _loading = true;
   String? _error;
+  Timer? _timer;
 
   String get _me => _db.auth.currentUser!.id;
 
@@ -26,19 +34,18 @@ class _ChatsScreenState extends State<ChatsScreen> {
   void initState() {
     super.initState();
     _load();
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) => _load());
   }
 
   Future<void> _load() async {
     try {
-      // La sécurité de la base ne renvoie que les groupes dont on est membre.
-      final groups = await _db.from('groups').select('id, name, description, owner_id').order('created_at', ascending: false);
-      final dms = await _db.rpc('my_conversations');
-      final dmList = List<Map<String, dynamic>>.from(dms as List)
+      final rows = await _db.rpc('my_chats');
+      final list = List<Map<String, dynamic>>.from(rows as List)
         ..sort((a, b) => ((b['last_at'] as String?) ?? '').compareTo((a['last_at'] as String?) ?? ''));
       if (!mounted) return;
+      unreadTotal.value = list.fold<int>(0, (sum, c) => sum + ((c['unread'] as num?)?.toInt() ?? 0));
       setState(() {
-        _groups = List<Map<String, dynamic>>.from(groups);
-        _dms = dmList;
+        _chats = list;
         _loading = false;
         _error = null;
       });
@@ -52,8 +59,24 @@ class _ChatsScreenState extends State<ChatsScreen> {
     }
   }
 
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
   void _open(Widget screen) {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen)).then((_) => _load());
+  }
+
+  void _openChat(Map<String, dynamic> c) {
+    final isGroup = c['kind'] == 'group';
+    _open(ChatScreen(
+      groupId: isGroup ? c['chat_id'] as String : null,
+      partnerId: isGroup ? null : c['chat_id'] as String,
+      title: (c['name'] as String?) ?? '',
+    ));
   }
 
   void _newChat() {
@@ -93,76 +116,180 @@ class _ChatsScreenState extends State<ChatsScreen> {
     }
   }
 
+  void _compose() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: ZapColors.card,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1_outlined, color: ZapColors.cyan),
+              title: const Text('Nouvelle discussion'),
+              subtitle: const Text('Par e-mail, numéro ou code du compte'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _newChat();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.group_add_outlined, color: ZapColors.cyan),
+              title: const Text('Nouveau groupe'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _newGroup();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final empty = _dms.isEmpty && _groups.isEmpty;
-    return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 4, 0),
-            child: Row(
-              children: [
-                const Expanded(child: Text('Discussions', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600))),
-                IconButton(tooltip: 'Nouveau groupe', onPressed: _newGroup, icon: const Icon(Icons.group_add_outlined)),
-                IconButton(tooltip: 'Nouvelle discussion', onPressed: _newChat, icon: const Icon(Icons.person_add_alt_1_outlined)),
-              ],
+    final q = _search.text.trim().toLowerCase();
+    final shown = q.isEmpty ? _chats : _chats.where((c) => ((c['name'] as String?) ?? '').toLowerCase().contains(q)).toList();
+    return Scaffold(
+      floatingActionButton: FloatingActionButton(
+        onPressed: _compose,
+        backgroundColor: ZapColors.cyan,
+        foregroundColor: ZapColors.night,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        tooltip: 'Nouvelle discussion',
+        child: const Icon(Icons.add_comment),
+      ),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 4, 0),
+              child: Row(
+                children: [
+                  const Expanded(child: Text('Zap', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700))),
+                  IconButton(tooltip: 'Caméra', onPressed: () => openCamera(context), icon: const Icon(Icons.photo_camera_outlined)),
+                  PopupMenuButton<String>(
+                    tooltip: 'Menu',
+                    onSelected: (v) {
+                      if (v == 'profile') _open(const ProfileScreen(userId: null, standalone: true));
+                      if (v == 'group') _newGroup();
+                      if (v == 'logout') _db.auth.signOut();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'profile', child: Text('Mon profil')),
+                      PopupMenuItem(value: 'group', child: Text('Nouveau groupe')),
+                      PopupMenuItem(value: 'logout', child: Text('Se déconnecter')),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                    ? Center(child: Text(_error!))
-                    : empty
-                        ? const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(24),
-                              child: Text(
-                                'Aucune discussion pour le moment.\nTouche le bonhomme + pour ajouter quelqu’un par e-mail, numéro ou code.',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: ZapColors.muted),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: TextField(
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  hintText: 'Rechercher dans Zap',
+                  prefixIcon: Icon(Icons.search),
+                  contentPadding: EdgeInsets.symmetric(vertical: 12),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Center(child: Text(_error!))
+                      : shown.isEmpty
+                          ? const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(24),
+                                child: Text(
+                                  'Aucune discussion pour le moment.\nTouche le bouton en bas pour écrire à quelqu’un, par e-mail, numéro ou code.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(color: ZapColors.muted),
+                                ),
+                              ),
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _load,
+                              child: ListView.builder(
+                                itemCount: shown.length,
+                                itemBuilder: (context, i) => _ChatTile(chat: shown[i], me: _me, onTap: () => _openChat(shown[i])),
                               ),
                             ),
-                          )
-                        : RefreshIndicator(
-                            onRefresh: _load,
-                            child: ListView(
-                              children: [
-                                for (final d in _dms)
-                                  ListTile(
-                                    leading: const CircleAvatar(backgroundColor: ZapColors.silver),
-                                    title: Row(
-                                      children: [
-                                        Flexible(child: Text((d['name'] as String?) ?? '')),
-                                        if (d['is_vip'] == true) ...[const SizedBox(width: 6), const VipBadge()],
-                                      ],
-                                    ),
-                                    subtitle: Text((d['last_body'] as String?) ?? '',
-                                        maxLines: 1, overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: ZapColors.muted)),
-                                    onTap: () => _open(ChatScreen(
-                                        partnerId: d['partner_id'] as String, title: (d['name'] as String?) ?? '')),
-                                  ),
-                                for (final g in _groups)
-                                  ListTile(
-                                    leading: const CircleAvatar(backgroundColor: ZapColors.blue, child: Icon(Icons.groups, size: 18)),
-                                    title: Text((g['name'] as String?) ?? ''),
-                                    subtitle: Text((g['description'] as String?) ?? 'Groupe',
-                                        maxLines: 1, overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: ZapColors.muted)),
-                                    onTap: () => _open(ChatScreen(
-                                      groupId: g['id'] as String,
-                                      title: (g['name'] as String?) ?? '',
-                                      isOwner: g['owner_id'] == _me,
-                                    )),
-                                  ),
-                              ],
-                            ),
-                          ),
-          ),
-        ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatTile extends StatelessWidget {
+  const _ChatTile({required this.chat, required this.me, required this.onTap});
+  final Map<String, dynamic> chat;
+  final String me;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (chat['name'] as String?) ?? '';
+    final unread = (chat['unread'] as num?)?.toInt() ?? 0;
+    final body = (chat['last_body'] as String?) ?? '';
+    final mine = chat['last_sender'] == me;
+    final isGroup = chat['kind'] == 'group';
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            ZapAvatar(name: name, size: 54, icon: isGroup ? Icons.groups : null),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600)),
+                      ),
+                      if (chat['is_vip'] == true) ...[const SizedBox(width: 6), const VipBadge()],
+                      const Spacer(),
+                      Text(timeLabel(chat['last_at'] as String?),
+                          style: TextStyle(fontSize: 12, color: unread > 0 ? ZapColors.cyan : ZapColors.muted)),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      if (mine) const Padding(padding: EdgeInsets.only(right: 4), child: Icon(Icons.done, size: 16, color: ZapColors.muted)),
+                      Expanded(
+                        child: Text(body.isEmpty ? (isGroup ? 'Groupe' : 'Nouvelle discussion') : body,
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: ZapColors.muted)),
+                      ),
+                      if (unread > 0)
+                        Container(
+                          constraints: const BoxConstraints(minWidth: 22),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(color: ZapColors.cyan, borderRadius: BorderRadius.circular(12)),
+                          child: Text('$unread',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ZapColors.night)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -187,6 +314,25 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _error;
 
   String get _me => _db.auth.currentUser!.id;
+  String get _key => widget.groupId != null ? 'group:${widget.groupId}' : 'dm:${widget.partnerId}';
+
+  @override
+  void initState() {
+    super.initState();
+    _markRead();
+  }
+
+  Future<void> _markRead() async {
+    try {
+      await _db.from('chat_reads').upsert({
+        'user_id': _me,
+        'chat_key': _key,
+        'last_read_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } catch (_) {
+      // Le compteur de messages non lus se mettra à jour plus tard.
+    }
+  }
 
   Stream<List<Map<String, dynamic>>> _buildStream() {
     final base = _db.from('messages').stream(primaryKey: ['id']);
@@ -220,6 +366,7 @@ class _ChatScreenState extends State<ChatScreen> {
         'body': body,
         if (widget.groupId != null) 'group_id': widget.groupId else 'recipient_id': widget.partnerId,
       });
+      _markRead();
     } catch (_) {
       if (mounted) setState(() => _error = 'Message non envoyé, réessaie');
     }
@@ -249,6 +396,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _markRead();
     _text.dispose();
     super.dispose();
   }
@@ -257,7 +405,14 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title),
+        titleSpacing: 0,
+        title: Row(
+          children: [
+            ZapAvatar(name: widget.title, size: 38, icon: widget.groupId != null ? Icons.groups : null),
+            const SizedBox(width: 10),
+            Expanded(child: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ],
+        ),
         actions: [
           if (widget.groupId != null && widget.isOwner)
             IconButton(tooltip: 'Ajouter un membre', onPressed: _addMember, icon: const Icon(Icons.person_add_alt_1_outlined)),
@@ -279,14 +434,15 @@ class _ChatScreenState extends State<ChatScreen> {
                     return Align(
                       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
                       child: Container(
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
+                        margin: const EdgeInsets.symmetric(vertical: 3),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
                         decoration: BoxDecoration(
                           color: mine ? ZapColors.blue : ZapColors.card,
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.end,
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (m['video_id'] != null)
@@ -301,7 +457,15 @@ class _ChatScreenState extends State<ChatScreen> {
                                   ],
                                 ),
                               ),
-                            Text((m['body'] as String?) ?? ''),
+                            Align(alignment: Alignment.centerLeft, child: Text((m['body'] as String?) ?? '')),
+                            const SizedBox(height: 2),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(timeLabel(m['created_at'] as String?), style: const TextStyle(fontSize: 11, color: ZapColors.muted)),
+                                if (mine) const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.done, size: 14, color: ZapColors.muted)),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -318,18 +482,23 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
               child: Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _text,
                       onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(hintText: 'Message'),
+                      decoration: const InputDecoration(hintText: 'Message', contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 12)),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  IconButton.filled(onPressed: _send, icon: const Icon(Icons.arrow_upward), tooltip: 'Envoyer'),
+                  IconButton.filled(
+                    onPressed: _send,
+                    style: IconButton.styleFrom(backgroundColor: ZapColors.cyan, foregroundColor: ZapColors.night),
+                    icon: const Icon(Icons.send),
+                    tooltip: 'Envoyer',
+                  ),
                 ],
               ),
             ),

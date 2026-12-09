@@ -9,8 +9,9 @@ import 'follow_list_screen.dart';
 
 /// Un profil : le sien (sans `userId`) ou celui d'une autre personne.
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key, this.userId});
+  const ProfileScreen({super.key, this.userId, this.standalone = false});
   final String? userId;
+  final bool standalone;
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -127,7 +128,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       body = _content(_profile!);
     }
     return Scaffold(
-      appBar: widget.userId == null ? null : AppBar(),
+      appBar: (widget.userId == null && !widget.standalone) ? null : AppBar(),
       body: SafeArea(child: body),
     );
   }

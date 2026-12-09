@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
-import 'camera_screen.dart';
+import 'calls_screen.dart';
 import 'chats_screen.dart';
+import 'communities_screen.dart';
 import 'feed_screen.dart';
-import 'profile_screen.dart';
+import 'updates_screen.dart';
 
-const _shadow = [Shadow(blurRadius: 6, color: Colors.black54)];
-
-/// La barre du bas : accueil, discussions, caméra, appels, profil.
+/// La barre du bas : Accueil (fil), Discussions, Actus (statuts), Communautés, Appels.
+/// La caméra s'ouvre avec le « + » du fil, l'icône appareil photo des Discussions ou le bouton des Actus.
 class Shell extends StatefulWidget {
   const Shell({super.key});
 
@@ -21,12 +21,12 @@ class _ShellState extends State<Shell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = <Widget>[
-      const FeedScreen(),
-      const ChatsScreen(),
-      _index == 2 ? const CameraScreen() : const SizedBox.shrink(),
-      const _Soon(title: 'Appels', hint: 'À construire : LiveKit ou Agora pour les appels audio et vidéo.'),
-      const ProfileScreen(),
+    const pages = <Widget>[
+      FeedScreen(),
+      ChatsScreen(),
+      UpdatesScreen(),
+      CommunitiesScreen(),
+      CallsScreen(),
     ];
     final onFeed = _index == 0;
     return Scaffold(
@@ -38,36 +38,26 @@ class _ShellState extends State<Shell> {
         elevation: 0,
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined, shadows: _shadow), label: 'Accueil'),
-          NavigationDestination(icon: Icon(Icons.chat_bubble_outline, shadows: _shadow), label: 'Discussions'),
-          NavigationDestination(icon: Icon(Icons.add_circle_outline, shadows: _shadow), label: 'Caméra'),
-          NavigationDestination(icon: Icon(Icons.call_outlined, shadows: _shadow), label: 'Appels'),
-          NavigationDestination(icon: Icon(Icons.person_outline, shadows: _shadow), label: 'Profil'),
+        destinations: [
+          const NavigationDestination(icon: Icon(Icons.home_outlined, shadows: zapTextShadow), selectedIcon: Icon(Icons.home), label: 'Accueil'),
+          NavigationDestination(
+            icon: ValueListenableBuilder<int>(
+              valueListenable: unreadTotal,
+              builder: (context, n, _) => Badge(
+                isLabelVisible: n > 0,
+                label: Text(n > 99 ? '99+' : '$n'),
+                backgroundColor: ZapColors.cyan,
+                textColor: ZapColors.night,
+                child: const Icon(Icons.chat_bubble_outline, shadows: zapTextShadow),
+              ),
+            ),
+            selectedIcon: const Icon(Icons.chat_bubble),
+            label: 'Discussions',
+          ),
+          const NavigationDestination(icon: Icon(Icons.donut_large_outlined, shadows: zapTextShadow), selectedIcon: Icon(Icons.donut_large), label: 'Actus'),
+          const NavigationDestination(icon: Icon(Icons.groups_outlined, shadows: zapTextShadow), selectedIcon: Icon(Icons.groups), label: 'Communautés'),
+          const NavigationDestination(icon: Icon(Icons.call_outlined, shadows: zapTextShadow), selectedIcon: Icon(Icons.call), label: 'Appels'),
         ],
-      ),
-    );
-  }
-}
-
-class _Soon extends StatelessWidget {
-  const _Soon({required this.title, required this.hint});
-  final String title;
-  final String hint;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(title, style: const TextStyle(fontSize: 18, color: ZapColors.ice)),
-            const SizedBox(height: 8),
-            Text(hint, textAlign: TextAlign.center, style: const TextStyle(color: ZapColors.muted)),
-          ],
-        ),
       ),
     );
   }

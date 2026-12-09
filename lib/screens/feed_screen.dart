@@ -5,11 +5,12 @@ import 'package:video_player/video_player.dart';
 import '../effects.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'camera_screen.dart';
 import 'comments_sheet.dart';
 import 'profile_screen.dart';
 import 'search_screen.dart';
 
-const _cols = 'id, author_id, caption, sound, video_url, media_type, effect, profiles!author_id(name, handle, is_vip)';
+const _cols = 'id, author_id, caption, sound, video_url, media_type, effect, trim_start_ms, trim_end_ms, speed, overlay_text, profiles!author_id(name, handle, is_vip)';
 const _textShadow = [Shadow(blurRadius: 6, color: Colors.black54)];
 
 enum _FeedTab { follow, live, discover }
@@ -77,7 +78,11 @@ class _FeedScreenState extends State<FeedScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 48),
+                IconButton(
+                  tooltip: 'Créer',
+                  onPressed: () => openCamera(context),
+                  icon: const Icon(Icons.add_circle_outline, color: ZapColors.ice, shadows: _textShadow),
+                ),
               ],
             ),
           ),
@@ -191,11 +196,23 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
     if (!_isPhoto && url != null && url.isNotEmpty) {
       final player = VideoPlayerController.networkUrl(Uri.parse(url));
       _player = player;
-      player.initialize().then((_) {
+      player.initialize().then((_) async {
+        if (!mounted) return;
+        final start = (widget.video['trim_start_ms'] as num?)?.toInt() ?? 0;
+        final end = (widget.video['trim_end_ms'] as num?)?.toInt();
+        final speed = (widget.video['speed'] as num?)?.toDouble() ?? 1.0;
+        await player.setPlaybackSpeed(speed);
+        if (start > 0) await player.seekTo(Duration(milliseconds: start));
+        player.addListener(() {
+          final v = player.value;
+          if (end != null && v.isInitialized && v.isPlaying && v.position.inMilliseconds >= end) {
+            player.seekTo(Duration(milliseconds: start));
+          }
+        });
         if (!mounted) return;
         setState(() {});
         player
-          ..setLooping(true)
+          ..setLooping(end == null)
           ..play();
       });
     }
@@ -315,6 +332,7 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
     final sound = (widget.video['sound'] as String?) ?? '';
     final url = widget.video['video_url'] as String?;
     final effect = widget.video['effect'] as String?;
+    final overlayText = (widget.video['overlay_text'] as String?) ?? '';
     final player = _player;
     // Avec la barre du bas transparente, le fil passe derrière : on décale les boutons au-dessus d'elle.
     final bottomInset = MediaQuery.paddingOf(context).bottom;
@@ -343,6 +361,15 @@ class _VideoPageState extends State<_VideoPage> with SingleTickerProviderStateMi
       fit: StackFit.expand,
       children: [
         background,
+        if (overlayText.isNotEmpty)
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Text(overlayText,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: ZapColors.ice, shadows: _textShadow)),
+            ),
+          ),
         Positioned(
           right: 12,
           bottom: bottomInset + (_isPhoto ? 24 : 84),

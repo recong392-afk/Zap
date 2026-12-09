@@ -9,11 +9,20 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../effects.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'studio_screen.dart';
 
-/// La caméra : selfie par défaut, photo ou vidéo, effets de couleur (certains réservés aux VIP).
+/// Ouvre la caméra en plein écran. `status: true` publie le résultat comme statut de 24 heures.
+Future<void> openCamera(BuildContext context, {bool status = false}) {
+  return Navigator.of(context).push(
+    MaterialPageRoute(builder: (_) => Scaffold(body: CameraScreen(status: status))),
+  );
+}
+
+/// La caméra : selfie par défaut, photo ou vidéo, effets, et Zap Studio pour monter une vidéo.
 /// L'effet choisi est enregistré avec la publication et appliqué à l'affichage, il ne modifie pas le fichier.
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key});
+  const CameraScreen({super.key, this.status = false});
+  final bool status;
 
   @override
   State<CameraScreen> createState() => _CameraScreenState();
@@ -31,7 +40,7 @@ class _CameraScreenState extends State<CameraScreen> {
   Timer? _timer;
   String? _error;
 
-  int get _maxSeconds => _isVip ? 180 : 60;
+  int get _maxSeconds => widget.status ? 30 : (_isVip ? 180 : 60);
 
   @override
   void initState() {
@@ -76,19 +85,15 @@ class _CameraScreenState extends State<CameraScreen> {
     }
   }
 
-  void _pickEffect(ZapEffect effect) {
-    if (effect.vip && !_isVip) {
-      showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Effet réservé aux VIP'),
-          content: Text('Passe en VIP pour utiliser « ${effect.label} » et filmer jusqu’à 3 minutes.'),
-          actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
-        ),
-      );
-      return;
-    }
-    setState(() => _effect = effect.id);
+  void _locked(ZapEffect effect) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Effet réservé aux VIP'),
+        content: Text('Passe en VIP pour utiliser « ${effect.label} » et filmer jusqu’à 3 minutes.'),
+        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
+      ),
+    );
   }
 
   Future<void> _capture() async {
@@ -142,9 +147,28 @@ class _CameraScreenState extends State<CameraScreen> {
     if (file != null && mounted) _openPublish(file.path, _photoMode);
   }
 
-  void _openPublish(String path, bool photo) {
+  /// Zap Studio : choisir une vidéo de la galerie, la monter, puis la publier.
+  Future<void> _openStudio() async {
+    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+    if (file == null || !mounted) return;
+    final result = await Navigator.of(context).push<StudioResult>(
+      MaterialPageRoute(builder: (_) => StudioScreen(path: file.path, effect: _effect)),
+    );
+    if (result == null || !mounted) return;
+    _openPublish(file.path, false, edit: result);
+  }
+
+  void _openPublish(String path, bool photo, {StudioResult? edit}) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => PublishScreen(path: path, isPhoto: photo, effect: _effect)),
+      MaterialPageRoute(
+        builder: (_) => PublishScreen(
+          path: path,
+          isPhoto: photo,
+          effect: edit?.effect ?? _effect,
+          edit: edit,
+          forStatus: widget.status,
+        ),
+      ),
     );
   }
 
@@ -161,7 +185,12 @@ class _CameraScreenState extends State<CameraScreen> {
   Widget build(BuildContext context) {
     final controller = _controller;
     if (_error != null) {
-      return Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center)));
+      return Stack(
+        children: [
+          Center(child: Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center))),
+          SafeArea(child: IconButton(tooltip: 'Fermer', onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.close))),
+        ],
+      );
     }
     if (controller == null || !controller.value.isInitialized) {
       return const Center(child: CircularProgressIndicator());
@@ -174,10 +203,14 @@ class _CameraScreenState extends State<CameraScreen> {
           child: Align(
             alignment: Alignment.topCenter,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Row(
                 children: [
-                  const SizedBox(width: 48),
+                  IconButton(
+                    tooltip: 'Fermer',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close, color: ZapColors.ice, shadows: zapTextShadow),
+                  ),
                   Expanded(
                     child: Center(
                       child: _recording
@@ -198,9 +231,14 @@ class _CameraScreenState extends State<CameraScreen> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Zap Studio',
+                    onPressed: _recording ? null : _openStudio,
+                    icon: const Icon(Icons.movie_edit, color: ZapColors.ice, shadows: zapTextShadow),
+                  ),
+                  IconButton(
                     tooltip: 'Retourner la caméra',
                     onPressed: _flip,
-                    icon: const Icon(Icons.cameraswitch_outlined, color: ZapColors.ice),
+                    icon: const Icon(Icons.cameraswitch_outlined, color: ZapColors.ice, shadows: zapTextShadow),
                   ),
                 ],
               ),
@@ -211,65 +249,50 @@ class _CameraScreenState extends State<CameraScreen> {
           left: 0,
           right: 0,
           bottom: 16,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                height: 42,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                EffectStrip(selected: _effect, isVip: _isVip, onPick: (e) => setState(() => _effect = e.id), onLocked: _locked),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    for (final e in zapEffects)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(e.label),
-                          avatar: (e.vip && !_isVip) ? const Icon(Icons.lock_outline, size: 14) : null,
-                          selected: _effect == e.id,
-                          onSelected: (_) => _pickEffect(e),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  IconButton.filled(
-                    tooltip: 'Galerie',
-                    style: IconButton.styleFrom(backgroundColor: ZapColors.card),
-                    onPressed: _recording ? null : _pickFromGallery,
-                    icon: const Icon(Icons.photo_outlined, color: ZapColors.ice),
-                  ),
-                  Semantics(
-                    button: true,
-                    label: _photoMode ? 'Prendre la photo' : (_recording ? 'Arrêter' : 'Filmer'),
-                    child: GestureDetector(
-                      onTap: _capture,
-                      child: Container(
-                        width: 72,
-                        height: 72,
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(color: _photoMode ? ZapColors.ice : ZapColors.red, width: 3),
-                        ),
+                    IconButton.filled(
+                      tooltip: 'Galerie',
+                      style: IconButton.styleFrom(backgroundColor: ZapColors.card),
+                      onPressed: _recording ? null : _pickFromGallery,
+                      icon: const Icon(Icons.photo_outlined, color: ZapColors.ice),
+                    ),
+                    Semantics(
+                      button: true,
+                      label: _photoMode ? 'Prendre la photo' : (_recording ? 'Arrêter' : 'Filmer'),
+                      child: GestureDetector(
+                        onTap: _capture,
                         child: Container(
+                          width: 72,
+                          height: 72,
+                          padding: const EdgeInsets.all(6),
                           decoration: BoxDecoration(
-                            color: _photoMode ? ZapColors.ice : ZapColors.red,
-                            shape: _recording ? BoxShape.rectangle : BoxShape.circle,
-                            borderRadius: _recording ? BorderRadius.circular(10) : null,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: _photoMode ? ZapColors.ice : ZapColors.red, width: 3),
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: _photoMode ? ZapColors.ice : ZapColors.red,
+                              shape: _recording ? BoxShape.rectangle : BoxShape.circle,
+                              borderRadius: _recording ? BorderRadius.circular(10) : null,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 48),
-                ],
-              ),
-            ],
+                    const SizedBox(width: 48),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ],
@@ -277,12 +300,14 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 }
 
-/// La publication : aperçu, légende, visibilité (public, amis, groupe), envoi.
+/// La publication : aperçu, légende, Zap Studio (vidéo), visibilité (fil) ou statut de 24 heures.
 class PublishScreen extends StatefulWidget {
-  const PublishScreen({super.key, required this.path, this.isPhoto = false, this.effect = 'normal'});
+  const PublishScreen({super.key, required this.path, this.isPhoto = false, this.effect = 'normal', this.edit, this.forStatus = false});
   final String path;
   final bool isPhoto;
   final String effect;
+  final StudioResult? edit;
+  final bool forStatus;
 
   @override
   State<PublishScreen> createState() => _PublishScreenState();
@@ -291,9 +316,12 @@ class PublishScreen extends StatefulWidget {
 class _PublishScreenState extends State<PublishScreen> {
   final _db = Supabase.instance.client;
   final _caption = TextEditingController();
+  late String _effect = widget.effect;
+  late StudioResult? _edit = widget.edit;
   String _visibility = 'public';
   String? _groupId;
   List<Map<String, dynamic>> _groups = [];
+  bool _isVip = false;
   bool _busy = false;
   String? _error;
 
@@ -301,6 +329,9 @@ class _PublishScreenState extends State<PublishScreen> {
   void initState() {
     super.initState();
     _loadGroups();
+    loadIsVip().then((vip) {
+      if (mounted) setState(() => _isVip = vip);
+    });
   }
 
   Future<void> _loadGroups() async {
@@ -312,8 +343,31 @@ class _PublishScreenState extends State<PublishScreen> {
     }
   }
 
+  Future<void> _studio() async {
+    final result = await Navigator.of(context).push<StudioResult>(
+      MaterialPageRoute(builder: (_) => StudioScreen(path: widget.path, effect: _effect, initial: _edit)),
+    );
+    if (result != null && mounted) {
+      setState(() {
+        _edit = result;
+        _effect = result.effect;
+      });
+    }
+  }
+
+  void _locked(ZapEffect e) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Effet réservé aux VIP'),
+        content: Text('Passe en VIP pour utiliser « ${e.label} ».'),
+        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
+      ),
+    );
+  }
+
   Future<void> _publish() async {
-    if (_visibility == 'group' && _groupId == null) {
+    if (!widget.forStatus && _visibility == 'group' && _groupId == null) {
       setState(() => _error = 'Choisis un groupe');
       return;
     }
@@ -321,27 +375,44 @@ class _PublishScreenState extends State<PublishScreen> {
       _busy = true;
       _error = null;
     });
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
     try {
       final uid = _db.auth.currentUser!.id;
       final ext = widget.path.split('.').last;
       final objectPath = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
       await _db.storage.from('videos').upload(objectPath, File(widget.path));
       final url = _db.storage.from('videos').getPublicUrl(objectPath);
-      await _db.from('videos').insert({
-        'author_id': uid,
-        'caption': _caption.text.trim(),
-        'video_url': url,
-        'media_type': widget.isPhoto ? 'photo' : 'video',
-        'effect': widget.effect,
-        'sound': widget.isPhoto ? null : 'Son original',
-        'visibility': _visibility,
-        'group_id': _visibility == 'group' ? _groupId : null,
-      });
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(widget.isPhoto ? 'Photo publiée' : 'Vidéo publiée')),
-      );
+      final type = widget.isPhoto ? 'photo' : 'video';
+      if (widget.forStatus) {
+        await _db.from('statuses').insert({
+          'author_id': uid,
+          'media_url': url,
+          'media_type': type,
+          'caption': _caption.text.trim(),
+          'effect': _effect,
+        });
+      } else {
+        final edit = _edit;
+        await _db.from('videos').insert({
+          'author_id': uid,
+          'caption': _caption.text.trim(),
+          'video_url': url,
+          'media_type': type,
+          'effect': _effect,
+          'sound': widget.isPhoto ? null : 'Son original',
+          'visibility': _visibility,
+          'group_id': _visibility == 'group' ? _groupId : null,
+          if (edit != null && !widget.isPhoto) ...{
+            'trim_start_ms': edit.startMs,
+            'trim_end_ms': edit.endMs,
+            'speed': edit.speed,
+            'overlay_text': edit.text.isEmpty ? null : edit.text,
+          },
+        });
+      }
+      messenger.showSnackBar(SnackBar(content: Text(widget.forStatus ? 'Statut publié' : (widget.isPhoto ? 'Photo publiée' : 'Vidéo publiée'))));
+      navigator.popUntil((r) => r.isFirst);
     } catch (_) {
       if (mounted) setState(() => _error = 'Publication impossible, réessaie');
     } finally {
@@ -358,7 +429,7 @@ class _PublishScreenState extends State<PublishScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Publier')),
+      appBar: AppBar(title: Text(widget.forStatus ? 'Nouveau statut' : 'Publier')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -367,41 +438,54 @@ class _PublishScreenState extends State<PublishScreen> {
               height: 200,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
-                child: EffectLayer(effectId: widget.effect, child: Image.file(File(widget.path), fit: BoxFit.cover)),
+                child: EffectLayer(effectId: _effect, child: Image.file(File(widget.path), fit: BoxFit.cover)),
               ),
             ),
           if (widget.isPhoto) const SizedBox(height: 12),
-          Text('Effet : ${effectById(widget.effect).label}', style: const TextStyle(color: ZapColors.silver, fontSize: 12)),
+          if (!widget.isPhoto)
+            OutlinedButton.icon(
+              onPressed: _studio,
+              icon: const Icon(Icons.movie_edit),
+              label: Text(_edit == null ? 'Ouvrir Zap Studio (couper, vitesse, texte, effets)' : 'Modifier dans Zap Studio'),
+            ),
+          if (widget.isPhoto) EffectStrip(selected: _effect, isVip: _isVip, onPick: (e) => setState(() => _effect = e.id), onLocked: _locked),
+          const SizedBox(height: 8),
+          Text('Effet : ${effectById(_effect).label}', style: const TextStyle(color: ZapColors.silver, fontSize: 12)),
           const SizedBox(height: 12),
           TextField(
             controller: _caption,
             maxLines: 3,
-            decoration: const InputDecoration(hintText: 'Écris une légende… #zap'),
+            decoration: const InputDecoration(hintText: 'Écris une légende… #zap', border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide.none)),
           ),
-          const SizedBox(height: 16),
-          const Text('Qui peut voir', style: TextStyle(color: ZapColors.silver)),
-          const SizedBox(height: 8),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'public', label: Text('Public')),
-              ButtonSegment(value: 'friends', label: Text('Amis')),
-              ButtonSegment(value: 'group', label: Text('Groupe')),
-            ],
-            selected: {_visibility},
-            onSelectionChanged: (s) => setState(() => _visibility = s.first),
-          ),
-          if (_visibility == 'group') ...[
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              value: _groupId,
-              hint: const Text('Choisis un groupe'),
-              items: [
-                for (final g in _groups)
-                  DropdownMenuItem(value: g['id'] as String, child: Text((g['name'] as String?) ?? '')),
+          if (!widget.forStatus) ...[
+            const SizedBox(height: 16),
+            const Text('Qui peut voir', style: TextStyle(color: ZapColors.silver)),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'public', label: Text('Public')),
+                ButtonSegment(value: 'friends', label: Text('Amis')),
+                ButtonSegment(value: 'group', label: Text('Groupe')),
               ],
-              onChanged: (v) => setState(() => _groupId = v),
+              selected: {_visibility},
+              onSelectionChanged: (s) => setState(() => _visibility = s.first),
             ),
-          ],
+            if (_visibility == 'group') ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: _groupId,
+                hint: const Text('Choisis un groupe'),
+                items: [
+                  for (final g in _groups) DropdownMenuItem(value: g['id'] as String, child: Text((g['name'] as String?) ?? '')),
+                ],
+                onChanged: (v) => setState(() => _groupId = v),
+              ),
+            ],
+          ] else
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('Le statut disparaît au bout de 24 heures.', style: TextStyle(color: ZapColors.muted)),
+            ),
           if (_error != null) ...[
             const SizedBox(height: 12),
             Text(_error!, style: const TextStyle(color: ZapColors.red, fontSize: 12)),
@@ -411,7 +495,7 @@ class _PublishScreenState extends State<PublishScreen> {
             onPressed: _busy ? null : _publish,
             child: _busy
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('Publier'),
+                : Text(widget.forStatus ? 'Publier le statut' : 'Publier'),
           ),
         ],
       ),
