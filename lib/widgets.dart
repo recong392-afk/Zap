@@ -102,3 +102,95 @@ Future<bool> loadIsVip() async {
     return false;
   }
 }
+
+/// 1 234 → « 1,2 K », 2 500 000 → « 2,5 M ».
+String countLabel(int n) {
+  if (n < 1000) return '$n';
+  if (n < 1000000) return '${(n / 1000).toStringAsFixed(1).replaceAll('.', ',').replaceAll(',0', '')} K';
+  return '${(n / 1000000).toStringAsFixed(1).replaceAll('.', ',').replaceAll(',0', '')} M';
+}
+
+/// Le logo de Zap : un éclair qui pulse doucement.
+class ZapLogo extends StatefulWidget {
+  const ZapLogo({super.key, this.size = 110, this.showName = true});
+  final double size;
+  final bool showName;
+
+  @override
+  State<ZapLogo> createState() => _ZapLogoState();
+}
+
+class _ZapLogoState extends State<ZapLogo> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1600))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedBuilder(
+          animation: _c,
+          builder: (context, _) => Transform.scale(
+            scale: 0.96 + 0.08 * Curves.easeInOut.transform(_c.value),
+            child: SizedBox(
+              width: widget.size * 0.62,
+              height: widget.size,
+              child: CustomPaint(painter: _BoltPainter(_c.value)),
+            ),
+          ),
+        ),
+        if (widget.showName) ...[
+          const SizedBox(height: 8),
+          Text('Zap', style: TextStyle(fontSize: widget.size * 0.34, fontWeight: FontWeight.w800, color: ZapColors.ice, letterSpacing: 1)),
+        ],
+      ],
+    );
+  }
+}
+
+class _BoltPainter extends CustomPainter {
+  _BoltPainter(this.t);
+  final double t;
+  static const _pts = [Offset(600, 96), Offset(290, 560), Offset(478, 560), Offset(402, 930), Offset(742, 430), Offset(546, 430), Offset(690, 96)];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.height / 834;
+    final dx = (size.width - 452 * s) / 2;
+    final path = Path();
+    for (var i = 0; i < _pts.length; i++) {
+      final p = Offset((_pts[i].dx - 290) * s + dx, (_pts[i].dy - 96) * s);
+      if (i == 0) {
+        path.moveTo(p.dx, p.dy);
+      } else {
+        path.lineTo(p.dx, p.dy);
+      }
+    }
+    path.close();
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = ZapColors.cyan.withAlpha((90 + 90 * t).toInt())
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 14 + 12 * t),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFD666), Color(0xFFFF7C38), Color(0xFFFF3B5C)],
+        ).createShader(Offset.zero & size),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BoltPainter old) => old.t != t;
+}
