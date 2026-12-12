@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../theme.dart';
+import '../widgets.dart';
 
 /// Connexion par code reçu par e-mail, ou avec Google.
 class LoginScreen extends StatefulWidget {
@@ -85,12 +86,8 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text(
-                    'Zap',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 44, fontWeight: FontWeight.w600, color: ZapColors.cyan),
-                  ),
-                  const SizedBox(height: 4),
+                  const Center(child: ZapLogo(size: 110)),
+                  const SizedBox(height: 8),
                   const Text(
                     'Vidéos et discussions',
                     textAlign: TextAlign.center,

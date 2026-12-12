@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../effects.dart';
+import '../sounds.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'publish_screen.dart';
 import 'studio_screen.dart';
 
 /// Ouvre la caméra en plein écran. `status: true` publie le résultat comme statut de 24 heures.
@@ -18,8 +18,11 @@ Future<void> openCamera(BuildContext context, {bool status = false}) {
   );
 }
 
-/// La caméra : selfie par défaut, photo ou vidéo, effets, et Zap Studio pour monter une vidéo.
-/// L'effet choisi est enregistré avec la publication et appliqué à l'affichage, il ne modifie pas le fichier.
+enum _Mode { min3, s60, s15, photo }
+
+/// La caméra : Sons, outils à droite (retourner, flash, minuterie, vitesse, filtres, micro),
+/// durées (3 min, 60 s, 15 s, Photo), Effets, bouton de capture et Importer.
+/// Après la capture, on passe dans Zap Studio puis à la publication.
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key, this.status = false});
   final bool status;
@@ -32,15 +35,26 @@ class _CameraScreenState extends State<CameraScreen> {
   CameraController? _controller;
   List<CameraDescription> _cameras = [];
   int _cameraIndex = 0;
+  _Mode _mode = _Mode.s60;
   bool _recording = false;
-  bool _photoMode = false;
   bool _isVip = false;
+  bool _audio = true;
+  bool _flash = false;
+  bool _showEffects = false;
+  int _timerSeconds = 0; // 0, 3 ou 10
+  int _countdown = 0;
+  double _speed = 1;
   String _effect = 'normal';
+  String? _musicKey;
   int _elapsed = 0;
   Timer? _timer;
   String? _error;
 
-  int get _maxSeconds => widget.status ? 30 : (_isVip ? 180 : 60);
+  bool get _photo => _mode == _Mode.photo;
+  int get _maxSeconds {
+    final base = _mode == _Mode.min3 ? 180 : (_mode == _Mode.s60 ? 60 : 15);
+    return widget.status && base > 30 ? 30 : base;
+  }
 
   @override
   void initState() {
@@ -68,21 +82,73 @@ class _CameraScreenState extends State<CameraScreen> {
 
   Future<void> _start(int index) async {
     final old = _controller;
-    final controller = CameraController(_cameras[index], ResolutionPreset.high, enableAudio: true);
+    final controller = CameraController(_cameras[index], ResolutionPreset.high, enableAudio: _audio);
     setState(() => _controller = controller);
     await old?.dispose();
     await controller.initialize();
+    if (_flash) {
+      try {
+        await controller.setFlashMode(FlashMode.torch);
+      } catch (_) {
+        // Pas de flash sur cette caméra.
+      }
+    }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _guard(Future<void> Function() action) async {
+    try {
+      await action();
+    } on CameraException catch (e) {
+      if (mounted) setState(() => _error = 'Caméra indisponible : ${e.description ?? e.code}');
+    }
   }
 
   Future<void> _flip() async {
     if (_cameras.length < 2 || _recording) return;
     _cameraIndex = (_cameraIndex + 1) % _cameras.length;
+    await _guard(() => _start(_cameraIndex));
+  }
+
+  Future<void> _toggleFlash() async {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    final next = !_flash;
     try {
-      await _start(_cameraIndex);
-    } on CameraException catch (e) {
-      if (mounted) setState(() => _error = 'Caméra indisponible : ${e.description ?? e.code}');
+      await c.setFlashMode(next ? FlashMode.torch : FlashMode.off);
+      if (mounted) setState(() => _flash = next);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cette caméra n’a pas de flash')));
     }
+  }
+
+  Future<void> _toggleAudio() async {
+    if (_recording) return;
+    setState(() => _audio = !_audio);
+    await _guard(() => _start(_cameraIndex));
+  }
+
+  void _cycleTimer() => setState(() => _timerSeconds = _timerSeconds == 0 ? 3 : (_timerSeconds == 3 ? 10 : 0));
+
+  void _cycleSpeed() {
+    const speeds = [1.0, 0.5, 1.5, 2.0];
+    setState(() => _speed = speeds[(speeds.indexOf(_speed) + 1) % speeds.length]);
+  }
+
+  void _pickMode(_Mode m) {
+    if (_recording) return;
+    if (m == _Mode.min3 && !_isVip) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Réservé aux VIP'),
+          content: const Text('Filmer jusqu’à 3 minutes est réservé aux comptes VIP.'),
+          actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
+    setState(() => _mode = m);
   }
 
   void _locked(ZapEffect effect) {
@@ -90,23 +156,38 @@ class _CameraScreenState extends State<CameraScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Effet réservé aux VIP'),
-        content: Text('Passe en VIP pour utiliser « ${effect.label} » et filmer jusqu’à 3 minutes.'),
+        content: Text('Passe en VIP pour utiliser « ${effect.label} », une animation créée pour Zap.'),
         actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
       ),
     );
   }
 
+  Future<void> _pickSound() async {
+    final choice = await showSoundsSheet(context, selected: _musicKey);
+    if (choice == null || !mounted) return;
+    setState(() => _musicKey = choice.isEmpty ? null : choice);
+  }
+
   Future<void> _capture() async {
     final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
-    try {
-      if (_photoMode) {
-        final file = await controller.takePicture();
-        if (mounted) _openPublish(file.path, true);
-        return;
+    if (controller == null || !controller.value.isInitialized || _countdown > 0) return;
+    if (_recording) {
+      await _stopRecording();
+      return;
+    }
+    if (_timerSeconds > 0) {
+      setState(() => _countdown = _timerSeconds);
+      while (_countdown > 0 && mounted) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (!mounted) return;
+        setState(() => _countdown--);
       }
-      if (_recording) {
-        await _stopRecording();
+      if (!mounted) return;
+    }
+    await _guard(() async {
+      if (_photo) {
+        final file = await controller.takePicture();
+        if (mounted) _edit(file.path, true);
         return;
       }
       await controller.startVideoRecording();
@@ -120,9 +201,7 @@ class _CameraScreenState extends State<CameraScreen> {
         }
       });
       if (mounted) setState(() => _recording = true);
-    } on CameraException catch (e) {
-      if (mounted) setState(() => _error = 'Capture impossible : ${e.description ?? e.code}');
-    }
+    });
   }
 
   Future<void> _stopRecording() async {
@@ -131,54 +210,102 @@ class _CameraScreenState extends State<CameraScreen> {
     _timer?.cancel();
     _timer = null;
     setState(() => _recording = false);
-    try {
+    await _guard(() async {
       final file = await controller.stopVideoRecording();
-      if (mounted) _openPublish(file.path, false);
-    } on CameraException catch (e) {
-      if (mounted) setState(() => _error = 'Enregistrement impossible : ${e.description ?? e.code}');
-    }
+      if (mounted) _edit(file.path, false);
+    });
   }
 
-  Future<void> _pickFromGallery() async {
+  Future<void> _import() async {
     final picker = ImagePicker();
-    final XFile? file = _photoMode
-        ? await picker.pickImage(source: ImageSource.gallery)
-        : await picker.pickVideo(source: ImageSource.gallery);
-    if (file != null && mounted) _openPublish(file.path, _photoMode);
+    final XFile? file = _photo ? await picker.pickImage(source: ImageSource.gallery) : await picker.pickVideo(source: ImageSource.gallery);
+    if (file != null && mounted) _edit(file.path, _photo);
   }
 
-  /// Zap Studio : choisir une vidéo de la galerie, la monter, puis la publier.
-  Future<void> _openStudio() async {
-    final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
-    if (file == null || !mounted) return;
+  /// Capture → Zap Studio → publication.
+  Future<void> _edit(String path, bool photo) async {
     final result = await Navigator.of(context).push<StudioResult>(
-      MaterialPageRoute(builder: (_) => StudioScreen(path: file.path, effect: _effect)),
+      MaterialPageRoute(builder: (_) => StudioScreen(path: path, isPhoto: photo, effect: _effect, speed: _speed, musicKey: _musicKey)),
     );
     if (result == null || !mounted) return;
-    _openPublish(file.path, false, edit: result);
-  }
-
-  void _openPublish(String path, bool photo, {StudioResult? edit}) {
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PublishScreen(
-          path: path,
-          isPhoto: photo,
-          effect: edit?.effect ?? _effect,
-          edit: edit,
-          forStatus: widget.status,
-        ),
+        builder: (_) => PublishScreen(path: path, isPhoto: photo, effect: result.effect, edit: result, forStatus: widget.status || result.asStatus),
       ),
     );
   }
 
-  String _clock(int seconds) => '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+  String _clock(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 
   @override
   void dispose() {
     _timer?.cancel();
     _controller?.dispose();
     super.dispose();
+  }
+
+  Widget _tool(IconData icon, String label, VoidCallback onTap, {bool active = false}) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+          child: SizedBox(
+            width: 64,
+            child: Column(
+              children: [
+                Icon(icon, size: 28, color: active ? ZapColors.cyan : ZapColors.ice, shadows: zapTextShadow),
+                const SizedBox(height: 3),
+                Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, color: ZapColors.ice, shadows: zapTextShadow)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _modeLabel(String label, _Mode m) {
+    final selected = _mode == m;
+    return GestureDetector(
+      onTap: () => _pickMode(m),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(color: selected ? ZapColors.ice : Colors.transparent, borderRadius: BorderRadius.circular(20)),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            color: selected ? ZapColors.night : ZapColors.ice,
+            shadows: selected ? null : zapTextShadow,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(IconData icon, String label, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: _recording ? null : onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(color: ZapColors.card, borderRadius: BorderRadius.circular(12), border: Border.all(color: ZapColors.line)),
+            child: Icon(icon, color: ZapColors.cyan),
+          ),
+          const SizedBox(height: 4),
+          Text(label, style: const TextStyle(fontSize: 11, color: ZapColors.ice, shadows: zapTextShadow)),
+        ],
+      ),
+    );
   }
 
   @override
@@ -200,305 +327,120 @@ class _CameraScreenState extends State<CameraScreen> {
       children: [
         EffectLayer(effectId: _effect, child: CameraPreview(controller)),
         SafeArea(
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-              child: Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Fermer',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close, color: ZapColors.ice, shadows: zapTextShadow),
-                  ),
-                  Expanded(
-                    child: Center(
-                      child: _recording
-                          ? Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(color: ZapColors.red, borderRadius: BorderRadius.circular(10)),
-                              child: Text('${_clock(_elapsed)} / ${_clock(_maxSeconds)}',
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            )
-                          : SegmentedButton<bool>(
-                              segments: const [
-                                ButtonSegment(value: true, label: Text('Photo')),
-                                ButtonSegment(value: false, label: Text('Vidéo')),
-                              ],
-                              selected: {_photoMode},
-                              onSelectionChanged: (s) => setState(() => _photoMode = s.first),
-                            ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Zap Studio',
-                    onPressed: _recording ? null : _openStudio,
-                    icon: const Icon(Icons.movie_edit, color: ZapColors.ice, shadows: zapTextShadow),
-                  ),
-                  IconButton(
-                    tooltip: 'Retourner la caméra',
-                    onPressed: _flip,
-                    icon: const Icon(Icons.cameraswitch_outlined, color: ZapColors.ice, shadows: zapTextShadow),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 16,
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                EffectStrip(selected: _effect, isVip: _isVip, onPick: (e) => setState(() => _effect = e.id), onLocked: _locked),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
                   children: [
-                    IconButton.filled(
-                      tooltip: 'Galerie',
-                      style: IconButton.styleFrom(backgroundColor: ZapColors.card),
-                      onPressed: _recording ? null : _pickFromGallery,
-                      icon: const Icon(Icons.photo_outlined, color: ZapColors.ice),
+                    IconButton(
+                      tooltip: 'Fermer',
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close, color: ZapColors.ice, shadows: zapTextShadow),
                     ),
-                    Semantics(
-                      button: true,
-                      label: _photoMode ? 'Prendre la photo' : (_recording ? 'Arrêter' : 'Filmer'),
-                      child: GestureDetector(
-                        onTap: _capture,
-                        child: Container(
-                          width: 72,
-                          height: 72,
-                          padding: const EdgeInsets.all(6),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: _photoMode ? ZapColors.ice : ZapColors.red, width: 3),
-                          ),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: _photoMode ? ZapColors.ice : ZapColors.red,
-                              shape: _recording ? BoxShape.rectangle : BoxShape.circle,
-                              borderRadius: _recording ? BorderRadius.circular(10) : null,
-                            ),
-                          ),
-                        ),
+                    Expanded(
+                      child: Center(
+                        child: _recording
+                            ? Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(color: ZapColors.red, borderRadius: BorderRadius.circular(12)),
+                                child: Text('${_clock(_elapsed)} / ${_clock(_maxSeconds)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                              )
+                            : GestureDetector(
+                                onTap: _pickSound,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+                                  decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(22)),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.music_note, size: 18, color: ZapColors.ice),
+                                      const SizedBox(width: 6),
+                                      Text(soundByKey(_musicKey)?.title ?? 'Sons', style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    ],
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
                     const SizedBox(width: 48),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// La publication : aperçu, légende, Zap Studio (vidéo), visibilité (fil) ou statut de 24 heures.
-class PublishScreen extends StatefulWidget {
-  const PublishScreen({super.key, required this.path, this.isPhoto = false, this.effect = 'normal', this.edit, this.forStatus = false});
-  final String path;
-  final bool isPhoto;
-  final String effect;
-  final StudioResult? edit;
-  final bool forStatus;
-
-  @override
-  State<PublishScreen> createState() => _PublishScreenState();
-}
-
-class _PublishScreenState extends State<PublishScreen> {
-  final _db = Supabase.instance.client;
-  final _caption = TextEditingController();
-  late String _effect = widget.effect;
-  late StudioResult? _edit = widget.edit;
-  String _visibility = 'public';
-  String? _groupId;
-  List<Map<String, dynamic>> _groups = [];
-  bool _isVip = false;
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadGroups();
-    loadIsVip().then((vip) {
-      if (mounted) setState(() => _isVip = vip);
-    });
-  }
-
-  Future<void> _loadGroups() async {
-    try {
-      final rows = await _db.from('groups').select('id, name');
-      if (mounted) setState(() => _groups = List<Map<String, dynamic>>.from(rows));
-    } catch (_) {
-      // Sans groupes, seuls « public » et « amis » restent utiles.
-    }
-  }
-
-  Future<void> _studio() async {
-    final result = await Navigator.of(context).push<StudioResult>(
-      MaterialPageRoute(builder: (_) => StudioScreen(path: widget.path, effect: _effect, initial: _edit)),
-    );
-    if (result != null && mounted) {
-      setState(() {
-        _edit = result;
-        _effect = result.effect;
-      });
-    }
-  }
-
-  void _locked(ZapEffect e) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Effet réservé aux VIP'),
-        content: Text('Passe en VIP pour utiliser « ${e.label} ».'),
-        actions: [TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('OK'))],
-      ),
-    );
-  }
-
-  Future<void> _publish() async {
-    if (!widget.forStatus && _visibility == 'group' && _groupId == null) {
-      setState(() => _error = 'Choisis un groupe');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    try {
-      final uid = _db.auth.currentUser!.id;
-      final ext = widget.path.split('.').last;
-      final objectPath = '$uid/${DateTime.now().millisecondsSinceEpoch}.$ext';
-      await _db.storage.from('videos').upload(objectPath, File(widget.path));
-      final url = _db.storage.from('videos').getPublicUrl(objectPath);
-      final type = widget.isPhoto ? 'photo' : 'video';
-      if (widget.forStatus) {
-        await _db.from('statuses').insert({
-          'author_id': uid,
-          'media_url': url,
-          'media_type': type,
-          'caption': _caption.text.trim(),
-          'effect': _effect,
-        });
-      } else {
-        final edit = _edit;
-        await _db.from('videos').insert({
-          'author_id': uid,
-          'caption': _caption.text.trim(),
-          'video_url': url,
-          'media_type': type,
-          'effect': _effect,
-          'sound': widget.isPhoto ? null : 'Son original',
-          'visibility': _visibility,
-          'group_id': _visibility == 'group' ? _groupId : null,
-          if (edit != null && !widget.isPhoto) ...{
-            'trim_start_ms': edit.startMs,
-            'trim_end_ms': edit.endMs,
-            'speed': edit.speed,
-            'overlay_text': edit.text.isEmpty ? null : edit.text,
-          },
-        });
-      }
-      messenger.showSnackBar(SnackBar(content: Text(widget.forStatus ? 'Statut publié' : (widget.isPhoto ? 'Photo publiée' : 'Vidéo publiée'))));
-      navigator.popUntil((r) => r.isFirst);
-    } catch (_) {
-      if (mounted) setState(() => _error = 'Publication impossible, réessaie');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _caption.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.forStatus ? 'Nouveau statut' : 'Publier')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (widget.isPhoto)
-            SizedBox(
-              height: 200,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: EffectLayer(effectId: _effect, child: Image.file(File(widget.path), fit: BoxFit.cover)),
               ),
-            ),
-          if (widget.isPhoto) const SizedBox(height: 12),
-          if (!widget.isPhoto)
-            OutlinedButton.icon(
-              onPressed: _studio,
-              icon: const Icon(Icons.movie_edit),
-              label: Text(_edit == null ? 'Ouvrir Zap Studio (couper, vitesse, texte, effets)' : 'Modifier dans Zap Studio'),
-            ),
-          if (widget.isPhoto) EffectStrip(selected: _effect, isVip: _isVip, onPick: (e) => setState(() => _effect = e.id), onLocked: _locked),
-          const SizedBox(height: 8),
-          Text('Effet : ${effectById(_effect).label}', style: const TextStyle(color: ZapColors.silver, fontSize: 12)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _caption,
-            maxLines: 3,
-            decoration: const InputDecoration(hintText: 'Écris une légende… #zap', border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(18)), borderSide: BorderSide.none)),
-          ),
-          if (!widget.forStatus) ...[
-            const SizedBox(height: 16),
-            const Text('Qui peut voir', style: TextStyle(color: ZapColors.silver)),
-            const SizedBox(height: 8),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'public', label: Text('Public')),
-                ButtonSegment(value: 'friends', label: Text('Amis')),
-                ButtonSegment(value: 'group', label: Text('Groupe')),
-              ],
-              selected: {_visibility},
-              onSelectionChanged: (s) => setState(() => _visibility = s.first),
-            ),
-            if (_visibility == 'group') ...[
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                value: _groupId,
-                hint: const Text('Choisis un groupe'),
-                items: [
-                  for (final g in _groups) DropdownMenuItem(value: g['id'] as String, child: Text((g['name'] as String?) ?? '')),
-                ],
-                onChanged: (v) => setState(() => _groupId = v),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _tool(Icons.flip_camera_android, 'Retourner', _flip),
+                        _tool(_flash ? Icons.flash_on : Icons.flash_off, _flash ? 'Activé' : 'Désactivé', _toggleFlash, active: _flash),
+                        _tool(Icons.timer_outlined, _timerSeconds == 0 ? 'Minuterie' : '${_timerSeconds}s', _cycleTimer, active: _timerSeconds > 0),
+                        _tool(Icons.speed, '${_speed}x', _cycleSpeed, active: _speed != 1),
+                        _tool(Icons.filter_vintage_outlined, 'Filtres', () => setState(() => _showEffects = !_showEffects), active: _showEffects || _effect != 'normal'),
+                        _tool(_audio ? Icons.mic : Icons.mic_off, 'Micro', _toggleAudio, active: !_audio),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (_showEffects)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: EffectStrip(selected: _effect, isVip: _isVip, onPick: (e) => setState(() => _effect = e.id), onLocked: _locked),
+                ),
+              if (!_recording)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _modeLabel('3 min', _Mode.min3),
+                    _modeLabel('60 s', _Mode.s60),
+                    _modeLabel('15 s', _Mode.s15),
+                    _modeLabel('Photo', _Mode.photo),
+                  ],
+                ),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _tile(Icons.auto_awesome, 'Effets', () => setState(() => _showEffects = !_showEffects)),
+                    Semantics(
+                      button: true,
+                      label: _photo ? 'Prendre la photo' : (_recording ? 'Arrêter' : 'Filmer'),
+                      child: GestureDetector(
+                        onTap: _capture,
+                        child: Container(
+                          width: 78,
+                          height: 78,
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: ZapColors.ice, width: 4)),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            decoration: BoxDecoration(
+                              color: _recording || !_photo ? ZapColors.red : ZapColors.ice,
+                              shape: _recording ? BoxShape.rectangle : BoxShape.circle,
+                              borderRadius: _recording ? BorderRadius.circular(12) : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    _tile(Icons.photo_library_outlined, 'Importer', _import),
+                  ],
+                ),
               ),
             ],
-          ] else
-            const Padding(
-              padding: EdgeInsets.only(top: 12),
-              child: Text('Le statut disparaît au bout de 24 heures.', style: TextStyle(color: ZapColors.muted)),
-            ),
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(_error!, style: const TextStyle(color: ZapColors.red, fontSize: 12)),
-          ],
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: _busy ? null : _publish,
-            child: _busy
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : Text(widget.forStatus ? 'Publier le statut' : 'Publier'),
           ),
-        ],
-      ),
+        ),
+        if (_countdown > 0)
+          IgnorePointer(
+            child: Center(child: Text('$_countdown', style: const TextStyle(fontSize: 120, fontWeight: FontWeight.w800, color: ZapColors.ice, shadows: zapTextShadow))),
+          ),
+      ],
     );
   }
 }

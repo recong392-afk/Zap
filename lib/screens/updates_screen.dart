@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:video_player/video_player.dart';
 
+import '../edit_engine.dart';
 import '../effects.dart';
+import '../sounds.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'camera_screen.dart';
@@ -38,7 +40,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       final since = DateTime.now().toUtc().subtract(const Duration(hours: 24)).toIso8601String();
       final rows = await _db
           .from('statuses')
-          .select('id, author_id, media_url, media_type, caption, effect, created_at, profiles!author_id(name, handle, is_vip)')
+          .select('id, author_id, media_url, media_type, caption, effect, edit_data, created_at, profiles!author_id(name, handle, is_vip)')
           .gte('created_at', since)
           .order('created_at', ascending: true);
       final seenRows = await _db.from('status_views').select('status_id').eq('viewer_id', _me);
@@ -175,6 +177,7 @@ class _Author {
 }
 
 /// Le lecteur de statuts : toucher à droite pour passer au suivant, à gauche pour revenir.
+/// Les statuts montés dans Zap Studio gardent leurs morceaux, leurs textes et leur musique.
 class StatusViewer extends StatefulWidget {
   const StatusViewer({super.key, required this.items});
   final List<Map<String, dynamic>> items;
@@ -187,6 +190,9 @@ class _StatusViewerState extends State<StatusViewer> {
   final _db = Supabase.instance.client;
   int _index = 0;
   VideoPlayerController? _player;
+  EditPlayer? _ep;
+  MusicPlayer? _music;
+  EditData _edit = EditData();
   Timer? _timer;
 
   Map<String, dynamic> get _current => widget.items[_index];
@@ -197,32 +203,54 @@ class _StatusViewerState extends State<StatusViewer> {
     _show();
   }
 
-  Future<void> _show() async {
+  Future<void> _cleanup() async {
     _timer?.cancel();
+    _ep?.dispose();
+    _ep = null;
+    await _music?.dispose();
+    _music = null;
     final old = _player;
-    setState(() => _player = null);
+    if (mounted) setState(() => _player = null);
     await old?.dispose();
+  }
+
+  Future<void> _show() async {
+    await _cleanup();
     final item = _current;
     try {
       await _db.from('status_views').upsert({'status_id': item['id'], 'viewer_id': _db.auth.currentUser!.id});
     } catch (_) {
       // Le statut reste affiché même si la vue n'est pas enregistrée.
     }
+    final data = EditData.fromJson(item['edit_data']) ?? EditData();
+    _edit = data;
+    final sound = soundByKey(data.musicKey);
+    if (sound != null) {
+      final m = MusicPlayer();
+      _music = m;
+      await m.load(sound, data.musicVol);
+      await m.play();
+    }
     final url = item['media_url'] as String?;
     if (item['media_type'] == 'video' && url != null) {
       final player = VideoPlayerController.networkUrl(Uri.parse(url));
-      await player.initialize();
+      try {
+        await player.initialize();
+      } catch (_) {
+        await player.dispose();
+        _timer = Timer(const Duration(seconds: 3), _next);
+        return;
+      }
       if (!mounted) {
         await player.dispose();
         return;
       }
+      final ep = EditPlayer(player, data);
+      _ep = ep;
       setState(() => _player = player);
-      player
-        ..setLooping(false)
-        ..play();
-      _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-        if (player.value.isInitialized && player.value.position >= player.value.duration) _next();
-      });
+      await ep.start();
+      final total = data.segments.isEmpty ? player.value.duration.inMilliseconds : data.totalMs;
+      _timer = Timer(Duration(milliseconds: total + 300), _next);
     } else {
       _timer = Timer(const Duration(seconds: 6), _next);
     }
@@ -247,8 +275,23 @@ class _StatusViewerState extends State<StatusViewer> {
   @override
   void dispose() {
     _timer?.cancel();
+    _ep?.dispose();
     _player?.dispose();
+    _music?.dispose();
     super.dispose();
+  }
+
+  Widget _texts(List<String> items) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.all(36),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final t in items) Text(t, textAlign: TextAlign.center, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: ZapColors.ice, shadows: zapTextShadow)),
+        ],
+      ),
+    );
   }
 
   @override
@@ -267,6 +310,7 @@ class _StatusViewerState extends State<StatusViewer> {
     } else if (player != null && player.value.isInitialized) {
       media = EffectLayer(effectId: item['effect'] as String?, child: Center(child: AspectRatio(aspectRatio: player.value.aspectRatio, child: VideoPlayer(player))));
     }
+    final ep = _ep;
     return Scaffold(
       backgroundColor: Colors.black,
       body: GestureDetector(
@@ -276,6 +320,16 @@ class _StatusViewerState extends State<StatusViewer> {
           fit: StackFit.expand,
           children: [
             media,
+            IgnorePointer(
+              child: Center(
+                child: ep == null
+                    ? _texts([for (final t in _edit.texts) t.text])
+                    : ValueListenableBuilder<int>(
+                        valueListenable: ep.outputMs,
+                        builder: (context, ms, _) => _texts([for (final t in _edit.texts) if (ms >= t.startMs && ms < t.endMs) t.text]),
+                      ),
+              ),
+            ),
             SafeArea(
               child: Column(
                 children: [
