@@ -26,6 +26,17 @@ jobs:
           flutter create --platforms=android --project-name zap --org app.zap /tmp/zapapp
           cp -r /tmp/zapapp/android ./android
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Icône et nom de l'app
+        run: |
+          pip install pillow numpy
+          python3 make_icon.py android/app/src/main/res
+          python3 make_sounds.py assets/sounds
+          sed -i 's/android:label="zap"/android:label="Zap"/' android/app/src/main/AndroidManifest.xml
+
       - name: Ajouter les autorisations Android
         run: |
           python3 - <<'PY'
@@ -34,6 +45,15 @@ jobs:
           names = ['INTERNET', 'CAMERA', 'RECORD_AUDIO']
           perms = ''.join('    <uses-permission android:name="android.permission.%s"/>\n' % n for n in names)
           s = s.replace('<application', perms + '    <application', 1)
+          link = '\n'.join([
+              '            <intent-filter>',
+              '                <action android:name="android.intent.action.VIEW"/>',
+              '                <category android:name="android.intent.category.DEFAULT"/>',
+              '                <category android:name="android.intent.category.BROWSABLE"/>',
+              '                <data android:scheme="app.zap" android:host="login-callback"/>',
+              '            </intent-filter>',
+          ]) + '\n'
+          s = s.replace('</activity>', link + '        </activity>', 1)
           open(p, 'w', encoding='utf-8').write(s)
           PY
 
