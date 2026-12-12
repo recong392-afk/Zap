@@ -13,6 +13,9 @@ dependencies:
   video_player: ^2.9.0
   camera: ^0.11.0
   image_picker: ^1.1.2
+  audioplayers: ^6.1.0
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/sounds/
